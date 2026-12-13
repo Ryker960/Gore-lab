@@ -22,7 +22,7 @@ button,input{font:inherit;border-radius:8px;border:1px solid #49616d;background:
 <script type="module">
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
 import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
-import Peer from 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+import Peer from 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/+esm';
 
 const scene=new THREE.Scene();scene.background=new THREE.Color(0x09131b);scene.fog=new THREE.Fog(0x09131b,18,55);
 const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100);camera.position.set(0,1.65,6);
