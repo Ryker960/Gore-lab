@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>GORE LAB</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;overflow:hidden;background:#080d12;color:#eaf3f7;font:14px system-ui,Arial}
+#hud{position:fixed;inset:12px auto auto 12px;z-index:5;max-width:min(360px,calc(100vw - 24px));background:#101a22dd;border:1px solid #36505d;border-radius:12px;padding:12px;backdrop-filter:blur(8px)}
+h1{margin:0 0 6px;font-size:21px;letter-spacing:3px;color:#ff5b69}#sub{color:#a9bec8;font-size:12px;margin-bottom:9px}
+button,input{font:inherit;border-radius:8px;border:1px solid #49616d;background:#1a2a34;color:#fff;padding:8px}button{cursor:pointer;margin:2px}button:hover{background:#29414f}.row{display:flex;flex-wrap:wrap;gap:4px;margin:5px 0}.row input{min-width:0;width:110px}#status{font-size:12px;color:#b9d5dc;margin-top:7px}#help{position:fixed;bottom:12px;left:12px;z-index:4;background:#101a22cc;padding:9px 12px;border-radius:10px;color:#d3e0e5;font-size:12px;max-width:calc(100vw - 24px)}#cross{position:fixed;left:50%;top:50%;width:8px;height:8px;border:1px solid #fff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:.7}#enter{position:fixed;right:12px;top:12px;z-index:5}#toast{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);background:#172832;padding:9px 14px;border-radius:9px;z-index:6;opacity:0;transition:opacity .2s}
+</style>
+</head>
+<body>
+<div id="hud"><h1>GORE LAB</h1><div id="sub">MULTIPLAYER PHYSICS TEST FACILITY · PROTOTYPE 0.1</div>
+<div class="row"><button id="spawn">Spawn test ape</button><button id="reset">Reset room</button><button id="anatomy">Toggle anatomy</button></div>
+<div class="row"><input id="room" maxlength="12" placeholder="Room code"><button id="host">Host room</button><button id="join">Join</button></div>
+<div id="status">Offline sandbox · Create a room to invite another player.</div>
+</div>
+<button id="enter">Enter VR</button><div id="cross"></div>
+<div id="help">Desktop: WASD move · mouse look · click a body part to grab/release · R reset. Mobile: drag to look, use on-screen movement pad. VR: grip near a part to grab; push your controllers against the floor/walls to move.</div><div id="toast"></div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/webxr/VRButton.js';
+import Peer from 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
+
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x09131b);scene.fog=new THREE.Fog(0x09131b,18,55);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.05,100);camera.position.set(0,1.65,6);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));renderer.setSize(innerWidth,innerHeight);renderer.xr.enabled=true;renderer.shadowMap.enabled=true;document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xb8e3ff,0x26313b,2));const key=new THREE.DirectionalLight(0xffffff,2.1);key.position.set(4,8,5);key.castShadow=true;scene.add(key);
+const mat=(c,rough=.8)=>new THREE.MeshStandardMaterial({color:c,roughness:rough});
+const floorMat=mat(0x26343b), wallMat=mat(0x1a2931), red=mat(0x9c3541), bone=mat(0xd8d0b5), organ=mat(0xb94d58), dark=mat(0x101820);
+function box(x,y,z,sx,sy,sz,m,collide=true){const o=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),m);o.position.set(x,y,z);o.receiveShadow=true;o.castShadow=true;scene.add(o);if(collide)solids.push(o);return o}
+const solids=[];box(0,-.18,0,24,.35,24,floorMat);box(0,4,-12,24,8,.4,wallMat);box(0,4,12,24,8,.4,wallMat);box(-12,4,0,.4,8,24,wallMat);box(12,4,0,.4,8,24,wallMat);
+for(let i=0;i<8;i++){const x=(i%4-1.5)*3;const z=-3-Math.floor(i/4)*3;box(x,.5,z,1,.9,1,mat(0x344d58));}
+const parts=[];let anatomyVisible=true;
+function sphere(parent,x,y,z,sx,sy,sz,m,name){const o=new THREE.Mesh(new THREE.SphereGeometry(1,18,14),m);o.position.set(x,y,z);o.scale.set(sx,sy,sz);o.castShadow=true;o.userData.partName=name;parent.add(o);parts.push(o);return o}
+function limb(parent,a,b,r,m,name){const A=new THREE.Vector3(...a),B=new THREE.Vector3(...b),d=new THREE.Vector3().subVectors(B,A);const o=new THREE.Mesh(new THREE.CylinderGeometry(r*.8,r,d.length(),12),m);o.position.copy(A).add(B).multiplyScalar(.5);o.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());o.castShadow=true;o.userData.partName=name;parent.add(o);parts.push(o);return o}
+let ape=null, internal=[];
+function makeApe(){
+ if(ape)scene.remove(ape);parts.length=0;internal=[];ape=new THREE.Group();ape.position.set(0,0,0);scene.add(ape);
+ const fur=mat(0x594335), face=mat(0x29201e), hands=mat(0x342722);
+ sphere(ape,0,1.45,0,.58,.72,.42,fur,'torso');
+ sphere(ape,0,2.35,0,.43,.43,.4,fur,'head');
+ sphere(ape,0,2.3,-.34,.28,.2,.13,face,'face');
+ sphere(ape,-.16,2.42,-.46,.045,.05,.025,mat(0xffffff),'eye');sphere(ape,.16,2.42,-.46,.045,.05,.025,mat(0xffffff),'eye');
+ limb(ape,[-.42,1.9,0],[-.9,1.25,-.05],.19,fur,'left arm');limb(ape,[-.9,1.25,-.05],[-1.25,.55,-.15],.15,fur,'left forearm');
+ limb(ape,[.42,1.9,0],[.9,1.25,-.05],.19,fur,'right arm');limb(ape,[.9,1.25,-.05],[1.25,.55,-.15],.15,fur,'right forearm');
+ sphere(ape,-1.25,.48,-.15,.19,.12,.22,hands,'left hand');sphere(ape,1.25,.48,-.15,.19,.12,.22,hands,'right hand');
+ limb(ape,[-.27,1.05,0],[-.35,.55,0],.2,fur,'left leg');limb(ape,[-.35,.55,0],[-.38,.13,-.1],.15,fur,'left lower leg');
+ limb(ape,[.27,1.05,0],[.35,.55,0],.2,fur,'right leg');limb(ape,[.35,.55,0],[.38,.13,-.1],.15,fur,'right lower leg');
+ // Stylized, educational anatomy display: simplified bones and organ shapes.
+ const ribMat=mat(0xe1d7bd), organMat=mat(0xb94d58);
+ const skeleton=new THREE.Group();ape.add(skeleton);internal.push(skeleton);
+ limb(skeleton,[0,1.15,.04],[0,1.9,.04],.055,bone,'spine');
+ for(let y=1.35;y<1.9;y+=.13){const r=sphere(skeleton,0,y,.02,.34,.045,.22,bone,'rib cage');}
+ sphere(skeleton,0,1.55,.02,.24,.31,.18,organ,'heart');sphere(skeleton,.18,1.55,.05,.19,.27,.16,mat(0x9b4650),'lung');sphere(skeleton,-.18,1.55,.05,.19,.27,.16,mat(0x9b4650),'lung');
+ sphere(skeleton,0,1.25,.02,.27,.13,.2,mat(0x9a7951),'stomach');sphere(skeleton,0,1.05,.02,.29,.1,.2,mat(0xc17a62),'intestines');
+ skeleton.visible=anatomyVisible;
+ for(const p of parts){p.userData.detached=false;p.userData.velocity=new THREE.Vector3();p.userData.home=p.position.clone();p.userData.parentGroup=ape;}
+}
+makeApe();
+const handsVR=[];for(let i=0;i<2;i++){const c=renderer.xr.getController(i);scene.add(c);const h=new THREE.Mesh(new THREE.SphereGeometry(.11,14,12),mat(0x72d8e8));c.add(h);handsVR.push(c);c.userData.grab=null;}
+const remotePlayers=new Map();function avatar(){const g=new THREE.Group();const m=new THREE.Mesh(new THREE.SphereGeometry(.28,12,10),mat(0x54a9a1));g.add(m);scene.add(g);return g;}
+let peer=null,connections=[],isHost=false,roomCode='';
+function status(t){document.getElementById('status').textContent=t}
+function send(data){for(const c of connections)if(c.open)c.send(data)}
+function hostRoom(){roomCode=(document.getElementById('room').value.trim().toUpperCase()||Math.random().toString(36).slice(2,7).toUpperCase());document.getElementById('room').value=roomCode;startPeer('gorelab-'+roomCode.toLowerCase(),true)}
+function joinRoom(){roomCode=document.getElementById('room').value.trim().toUpperCase();if(!roomCode)return toast('Enter a room code first');startPeer('gorelab-'+roomCode.toLowerCase(),false)}
+function startPeer(id,host){if(peer)peer.destroy();connections=[];isHost=host;status('Connecting…');peer=new Peer(id);peer.on('open',()=>{status((host?'Hosting':'Joined')+' room '+roomCode+' · share this code');if(!host){const c=peer.connect(id);wire(c)} });peer.on('connection',wire);peer.on('error',e=>status('Network: '+e.type+' · sandbox still works offline'))}
+function wire(c){connections.push(c);c.on('open',()=>{status('Connected to room '+roomCode);c.send({type:'hello',pos:camera.position.toArray()})});c.on('data',d=>{if(d.type==='hello'||d.type==='pos'){let g=remotePlayers.get(c.peer);if(!g){g=avatar();remotePlayers.set(c.peer,g)}g.position.fromArray(d.pos)}if(d.type==='part'&&d.name){const p=parts.find(x=>x.userData.partName===d.name);if(p){p.visible=false}}if(d.type==='reset'){makeApe()}});c.on('close',()=>{const g=remotePlayers.get(c.peer);if(g)scene.remove(g);remotePlayers.delete(c.peer)})}
+document.getElementById('host').onclick=hostRoom;document.getElementById('join').onclick=joinRoom;
+function toast(t){const e=document.getElementById('toast');e.textContent=t;e.style.opacity=1;setTimeout(()=>e.style.opacity=0,1800)}
+document.getElementById('spawn').onclick=()=>{makeApe();toast('Test ape spawned')};document.getElementById('reset').onclick=()=>{makeApe();send({type:'reset'});toast('Room reset')};document.getElementById('anatomy').onclick=()=>{anatomyVisible=!anatomyVisible;if(internal[0])internal[0].visible=anatomyVisible;toast('Anatomy '+(anatomyVisible?'visible':'hidden'))};
+let grabbed=null,grabOffset=new THREE.Vector3(),keys={},yaw=0,pitch=0,velocity=new THREE.Vector3(),last=performance.now();
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='KeyR'){makeApe();send({type:'reset'})}});addEventListener('keyup',e=>keys[e.code]=false);
+let dragging=false,lastX=0,lastY=0;renderer.domElement.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button===0){if(!renderer.xr.isPresenting)renderer.domElement.requestPointerLock?.();pickDesktop()}else{dragging=true;lastX=e.clientX;lastY=e.clientY}});addEventListener('pointerup',()=>dragging=false);addEventListener('pointermove',e=>{if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.002;pitch=Math.max(-1.4,Math.min(1.4,pitch-e.movementY*.002))}else if(dragging){yaw-=(e.clientX-lastX)*.005;pitch=Math.max(-1.4,Math.min(1.4,pitch-(e.clientY-lastY)*.005));lastX=e.clientX;lastY=e.clientY}});
+const ray=new THREE.Raycaster();function pickDesktop(){ray.setFromCamera(new THREE.Vector2(0,0),camera);const hit=ray.intersectObjects(parts,true).find(h=>h.object.userData.partName);if(hit){const p=hit.object;if(grabbed===p){grabbed=null;toast('Released '+p.userData.partName)}else{grabbed=p;toast('Grabbed '+p.userData.partName+' · move mouse to pull')}}}
+function detach(p){if(!p||p.userData.detached)return;p.userData.detached=true;const world=new THREE.Vector3();p.getWorldPosition(world);scene.attach(p);p.position.copy(world);p.userData.velocity.set((Math.random()-.5)*1,1.5,(Math.random()-.5)*1);send({type:'part',name:p.userData.partName});}
+function update(dt){const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)),right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));let move=new THREE.Vector3();if(keys.KeyW||keys.ArrowUp)move.add(forward);if(keys.KeyS||keys.ArrowDown)move.sub(forward);if(keys.KeyD||keys.ArrowRight)move.add(right);if(keys.KeyA||keys.ArrowLeft)move.sub(right);if(move.lengthSq())move.normalize().multiplyScalar(4*dt);camera.position.add(move);camera.rotation.set(pitch,yaw,0,'YXZ');
+ if(grabbed&&!renderer.xr.isPresenting){ray.setFromCamera(new THREE.Vector2(0,0),camera);const target=camera.position.clone().add(ray.ray.direction.clone().multiplyScalar(2));grabbed.position.lerp(target,.2);if(grabbed.position.distanceTo(grabbed.userData.home)>1.05){detach(grabbed);grabbed=null}}
+ // VR hand push locomotion + close-range grab
+ if(renderer.xr.isPresenting){for(const c of handsVR){const wp=new THREE.Vector3();c.getWorldPosition(wp);if(c.userData.grab){const p=c.userData.grab;p.position.lerp(wp,.35);if(p.position.distanceTo(p.userData.home)>1.0){detach(p);c.userData.grab=null}}else if(c.userData.selecting){let nearest=null,dist=.35;for(const p of parts){if(!p.userData.detached){const q=new THREE.Vector3();p.getWorldPosition(q);const d=q.distanceTo(wp);if(d<dist){dist=d;nearest=p}}}if(nearest)c.userData.grab=nearest;}
+ // push against nearby room surfaces
+ for(const s of solids){const b=new THREE.Box3().setFromObject(s);if(b.distanceToPoint(wp)<.12){const dir=new THREE.Vector3().subVectors(camera.position,wp);if(dir.lengthSq())camera.position.add(dir.normalize().multiplyScalar(2.5*dt));}}
+ }}
+ for(const p of parts){if(p.userData.detached){p.userData.velocity.y-=9.8*dt;p.position.addScaledVector(p.userData.velocity,dt);if(p.position.y<.1){p.position.y=.1;p.userData.velocity.y=Math.abs(p.userData.velocity.y)*.22;p.userData.velocity.x*=.8;p.userData.velocity.z*=.8}}}
+ if(peer&&peer.open)send({type:'pos',pos:camera.position.toArray()});
+}
+for(let i=0;i<2;i++){const c=renderer.xr.getController(i);c.addEventListener('selectstart',()=>c.userData.selecting=true);c.addEventListener('selectend',()=>{c.userData.selecting=false;if(c.userData.grab){detach(c.userData.grab);c.userData.grab=null}})}
+document.getElementById('enter').onclick=async()=>{if(!navigator.xr){toast('WebXR is not available in this browser');return}try{await renderer.xr.setSession(await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']}));document.getElementById('enter').style.display='none'}catch(e){toast('Could not start VR: '+e.message)}};
+function loop(){const now=performance.now(),dt=Math.min((now-last)/1000,.04);last=now;update(dt);renderer.render(scene,camera)}renderer.setAnimationLoop(loop);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+</script></body></html>
